@@ -23,6 +23,16 @@ dependencies = [
     "torchvision>=0.29.2",
 ]
 
+# CUDA 13.2 builds of PyTorch on Windows (RTX 3060). Other platforms keep the PyPI default.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu132", marker = "sys_platform == 'win32'" }]
+torchvision = [{ index = "pytorch-cu132", marker = "sys_platform == 'win32'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
 [project.scripts]
 cracklens = "cracklens:main"
 

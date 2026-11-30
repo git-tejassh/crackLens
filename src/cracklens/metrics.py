@@ -1,7 +1,8 @@
 import numpy as np
 import torch
 import torch.nn as nn
-from skimage.morphology import skeletonize, binary_dilation, disk
+from skimage.morphology import skeletonize, dilation, disk
+from skimage.measure import label
 
 from monai.losses import DiceCELoss
 
@@ -117,13 +118,13 @@ def centerline_iou(gt_bool: np.ndarray, pred_bool: np.ndarray, smooth: float = 1
     _check_inputs(gt_bool, pred_bool)
     
     #extracting one pixel wide skeletons
-    skel_gt = skeletonize(gt.astype(bool))
-    skel_pred = skeletonize(pred.astype(bool))
+    skel_gt = skeletonize(gt_bool.astype(bool))
+    skel_pred = skeletonize(pred_bool.astype(bool))
     
     
     footprint = disk(tolerance)
-    gt_tol = binary_dilation(skel_gt, footprint)
-    pred_tol = binary_dilation(skel_pred, footprint)
+    gt_tol = dilation(skel_gt, footprint)
+    pred_tol = dilation(skel_pred, footprint)
         
         
     #Topology Precision & Sensitivity
@@ -135,4 +136,30 @@ def centerline_iou(gt_bool: np.ndarray, pred_bool: np.ndarray, smooth: float = 1
     return float(cl_iou)
     
     
+def false_alarm(pred_bool: np.ndarray, min_pixels: int)-> tuple[bool, float]:
+    ''' 
+    Identify whether a predicted mask contains a sufficiently large connected component. The function also reports the proportion of pixels belonging to predicted components.
+
+    Params:
+    pred_bool: Predicted two-dimensional mask.
+    min_pixels: Minimum component size required to flag a false alarm.
+
+    Returns:
+    A tuple containing whether any component meets the minimum size and the proportion of mask pixels belonging to predicted components.
+
+    Raises:
+    TypeError: If pred_bool is not a two-dimensional Boolean NumPy array. 
+    '''
+    
+    if not isinstance(pred_bool, np.ndarray) or pred_bool.ndim!=2 or pred_bool.dtype != bool:
+        raise TypeError('prediction must be 2D numpy boolean arrays for false alarms')
+    
+    blob = label(pred_bool, background = 0, return_num=False ,connectivity=2)
+    blob_count = np.bincount(blob.ravel())
+    blob_count = blob_count[1:]
+
+    min_size_alarm = any(m >= min_pixels for m in blob_count)
+    pixel_share = sum(blob_count) / (pred_bool.size)
+    
+    return min_size_alarm, pixel_share
     
