@@ -10,7 +10,12 @@ from pathlib import Path
 import torch
 from torch import nn
 from torch.utils.data import DataLoader
-
+import tomllib
+from typing import Any
+import random
+import numpy as np
+import segmentation_models_pytorch as smp
+from src.cracklens.losses import diceBCEloss
 
 def load_config(path: Path) -> dict:
     """Reads the training settings from a TOML file (standard library `tomllib`).
@@ -28,7 +33,35 @@ def load_config(path: Path) -> dict:
     Raises:
         KeyError: If a required key is missing.
     """
-    raise NotImplementedError
+    required_keys = (
+        "train_dir",
+        "val_dir",
+        "out_dir",
+        "encoder",
+        "crop_size",
+        "val_crop_size",
+        "batch_size",
+        "num_workers",
+        "learning_rate",
+        "epochs",
+        "seed",
+        "cutoff",
+    )
+    with Path(path).open('rb') as f:
+        raw_config = tomllib.load(f)
+
+    settings: dict[str, Any] = {}
+    for k, v in raw_config.items():
+        if isinstance(v, dict):
+            settings.update(v)
+        else:
+            settings[k] = v
+
+    if missing_keys := [k for k in required_keys if k not in settings]:
+        raise KeyError(f"Missing required keys in config: {missing_keys}")
+
+    return {k: settings[k] for k in required_keys}
+    
 
 
 def set_seed(seed: int) -> None:
@@ -37,7 +70,10 @@ def set_seed(seed: int) -> None:
     Args:
         seed: Seed value.
     """
-    raise NotImplementedError
+    random.seed(seed)
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    torch.cuda.manual_seed_all(seed)
 
 
 def build_model(config: dict) -> nn.Module:
@@ -51,7 +87,14 @@ def build_model(config: dict) -> nn.Module:
     Returns:
         The model, on the CPU.
     """
-    raise NotImplementedError
+    model = smp.Unet(
+        encoder_name=config["encoder"],
+        encoder_weights="imagenet",
+        in_channels=3,
+        classes=1,
+        activation=None,
+    )
+    return model
 
 
 def compute_loss(logits: torch.Tensor, masks: torch.Tensor) -> torch.Tensor:
@@ -66,7 +109,9 @@ def compute_loss(logits: torch.Tensor, masks: torch.Tensor) -> torch.Tensor:
     Returns:
         A scalar loss.
     """
-    raise NotImplementedError
+    score = diceBCEloss(masks, logits)
+    return score
+    
 
 
 def train_one_epoch(
