@@ -7,15 +7,19 @@ Usage:
 
 from pathlib import Path
 
+import csv
+import sys
 import torch
 from torch import nn
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 import tomllib
 from typing import Any
 import random
 import numpy as np
 import segmentation_models_pytorch as smp
-from src.cracklens.losses import diceBCEloss
+from cracklens.losses import diceBCEloss
+from cracklens.metrics import iou, precision_recall_f1, centerline_iou, false_alarm
+from cracklens.data import CrackDataset, make_loader
 
 def load_config(path: Path) -> dict:
     """Reads the training settings from a TOML file (standard library `tomllib`).
@@ -36,6 +40,7 @@ def load_config(path: Path) -> dict:
     required_keys = (
         "train_dir",
         "val_dir",
+        "test_dir",
         "out_dir",
         "encoder",
         "crop_size",
@@ -133,7 +138,30 @@ def train_one_epoch(
     Returns:
         The mean training loss per sample.
     """
-    raise NotImplementedError
+    
+    model.train()
+    
+    total_loss = 0.0
+    total_samples = 0
+    
+    for photos, masks in loader:
+        photos, masks = photos.to(device), masks.to(device)
+        total_samples += photos.size(0)
+        
+        optimizer.zero_grad()
+        with torch.amp.autocast(device_type=device.type):
+            logits = model(photos)
+            loss = compute_loss(logits, masks)
+            total_loss += loss.item() * photos.size(0)
+
+        scaler.scale(loss).backward()
+        scaler.step(optimizer)
+        scaler.update()
+        
+    
+    return total_loss / total_samples
+        
+        
 
 
 def validate(
@@ -157,8 +185,48 @@ def validate(
     Returns:
         Mean scores by name, e.g. {"iou": ..., "f1": ...}.
     """
-    raise NotImplementedError
+    
+    model.eval()
+    iou_scores = []
+    precision_scores = []
+    recall_scores = []
+    f1_scores = []
+    centerline_iou_scores = []
 
+    for photos, masks in loader:
+        photos, masks = photos.to(device), masks.to(device)
+        
+        with torch.no_grad():
+            logits = model(photos)
+            probs = torch.sigmoid(logits)
+            pred_masks = (probs > cutoff).cpu().numpy()
+            gt_masks = masks.bool().cpu().numpy()
+            for i in range(pred_masks.shape[0]):
+                pred_mask = pred_masks[i, 0]
+                gt_mask= gt_masks[i, 0]
+                iou_score = iou(gt_mask, pred_mask)
+                precision, recall, f1_score = precision_recall_f1(gt_mask, pred_mask)
+                centerline_iou_score = centerline_iou(gt_mask, pred_mask)
+                
+
+                iou_scores.append(iou_score)
+                precision_scores.append(precision)
+                recall_scores.append(recall)
+                f1_scores.append(f1_score)
+                centerline_iou_scores.append(centerline_iou_score)
+                
+                
+                
+
+            
+    return {
+        "iou": np.nanmean(iou_scores),
+        "precision": np.nanmean(precision_scores),
+        "recall": np.nanmean(recall_scores),
+        "f1": np.nanmean(f1_scores),
+        "centerline_iou": np.nanmean(centerline_iou_scores),
+    }
+    
 
 def save_checkpoint(
     path: Path, model: nn.Module, config: dict, epoch: int, score: float
@@ -172,7 +240,15 @@ def save_checkpoint(
         epoch: Epoch that produced these weights.
         score: Validation score at that epoch.
     """
-    raise NotImplementedError
+    torch.save(
+        {
+            "model_state_dict": model.state_dict(),
+            "config": config,
+            "epoch": epoch,
+            "score": score,
+        },
+        path,
+    )
 
 
 def log_row(path: Path, row: dict) -> None:
@@ -182,7 +258,17 @@ def log_row(path: Path, row: dict) -> None:
         path: CSV file.
         row: Column names and values, e.g. epoch, train loss, scores, seconds.
     """
-    raise NotImplementedError
+    
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    is_new = not path.exists() or path.stat().st_size == 0
+    
+    with path.open('a', newline='') as f:
+        writer = csv.DictWriter(f, fieldnames=row.keys())
+        if is_new:
+            writer.writeheader()
+        writer.writerow(row)
+    
 
 
 def memorise_check(config: dict) -> None:
@@ -195,7 +281,40 @@ def memorise_check(config: dict) -> None:
     Args:
         config: Training settings.
     """
-    raise NotImplementedError
+    set_seed(config["seed"])
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dataset = CrackDataset(
+        root=config["train_dir"],
+        preprocess=smp.encoders.get_preprocessing_fn(config["encoder"], "imagenet"),
+        crop_size=config["crop_size"],
+        train=False,
+    )
+    
+    stride = 50
+    ind = []
+    
+    for i in range(0, len(dataset), stride):
+        if dataset[i][1].sum() > 500:
+            ind.append(i)
+            
+        if len(ind) >= 8:
+            break
+    if len(ind) < 8:
+        raise ValueError(f"Not enough images with cracks in {config['train_dir']} only {len(ind)} found")
+    
+    batch = list(DataLoader(Subset(dataset, ind), batch_size=8, shuffle=False))
+    
+    model = build_model(config).to(device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=config["learning_rate"])
+    scaler = torch.amp.GradScaler(device=device.type)
+    
+    for epoch in range(1,1001):
+        train_loss = train_one_epoch(model, batch, optimizer, scaler, device)
+        if epoch % 50 == 0:
+            scores = validate(model, batch, device, config["cutoff"])
+            print(f"Epoch {epoch}: train loss {train_loss:.4f}, iou {scores['iou']:.3f} f1 {scores['f1']:.3f}")
+    
+    
 
 
 def main() -> None:
@@ -205,7 +324,68 @@ def main() -> None:
     optimiser and scaler, then for each epoch train, validate, log a row and
     keep the checkpoint with the best validation score.
     """
-    raise NotImplementedError
+    config = load_config(Path("configs/train.toml"))
+    
+    if "--memorise" in sys.argv:
+        print('Starting memorise check')
+        memorise_check(config)
+        return
+
+    print('Starting full training')
+    set_seed(config["seed"])
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    pre = smp.encoders.get_preprocessing_fn(config["encoder"], "imagenet")
+
+    train_loader = make_loader(
+        root=config["train_dir"],
+        preprocess=pre,
+        batch_size=config["batch_size"],
+        train=True,
+        crop_size=config["crop_size"],
+        num_workers=config["num_workers"],
+    )
+
+    val_loader = make_loader(
+        root=config["val_dir"],
+        preprocess=pre,
+        batch_size=config["batch_size"],
+        train=False,
+        crop_size=config["val_crop_size"],
+        num_workers=config["num_workers"],
+    )
+
+    model = build_model(config).to(device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=config["learning_rate"])
+    scaler = torch.amp.GradScaler(device=device.type)
+
+    best_score = float('-inf')
+
+    for epoch in range(1, config["epochs"] + 1):
+        train_loss = train_one_epoch(model, train_loader, optimizer, scaler, device)
+        scores = validate(model, val_loader, device, config["cutoff"])
+        log_row(Path(config["out_dir"]) / "training_log.csv", {
+            "epoch": epoch,
+            "train_loss": train_loss,
+            **scores,
+        })
+
+        if scores["iou"] > best_score:
+            best_score = scores["iou"]
+            save_checkpoint(
+                Path(config["out_dir"]) / "best_checkpoint.pt",
+                model,
+                config,
+                epoch,
+                best_score,
+            )
+
+    save_checkpoint(
+        Path(config["out_dir"]) / "final_checkpoint.pt",
+        model,
+        config,
+        config["epochs"],
+        scores["iou"],
+    )
 
 
 if __name__ == "__main__":

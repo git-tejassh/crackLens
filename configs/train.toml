@@ -1,5 +1,6 @@
 train_dir = "data/compiled_train_data"
 val_dir = "data/compiled_val_data"
+test_dir = "data/compiled_test_data"
 out_dir = "results/unet-resnet34"
 
 encoder = "resnet34"
@@ -7,8 +8,8 @@ crop_size = 256
 val_crop_size = 352
 
 batch_size = 8
-num_workers = 0
+num_workers = 2
 learning_rate = 1e-4
-epochs = 1
+epochs = 30
 seed = 42
 cutoff = 0.5

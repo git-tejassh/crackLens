@@ -121,6 +121,8 @@ def centerline_iou(gt_bool: np.ndarray, pred_bool: np.ndarray, smooth: float = 1
     skel_gt = skeletonize(gt_bool.astype(bool))
     skel_pred = skeletonize(pred_bool.astype(bool))
     
+    if not np.any(skel_gt) and not np.any(skel_pred):
+        return float('nan')
     
     footprint = disk(tolerance)
     gt_tol = dilation(skel_gt, footprint)
