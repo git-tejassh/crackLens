@@ -371,6 +371,7 @@ def main() -> None:
 
         if scores["iou"] > best_score:
             best_score = scores["iou"]
+            print(f'{epoch} : best score {best_score:.4f}, saving checkpoint')
             save_checkpoint(
                 Path(config["out_dir"]) / "best_checkpoint.pt",
                 model,
