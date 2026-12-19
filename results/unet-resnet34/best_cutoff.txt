@@ -1,1 +1,1 @@
-Best Cutoff: 0.30, Best F1 Score: 0.7224
+Best Cutoff: 0.50 | Best F1 Score: 0.7478
