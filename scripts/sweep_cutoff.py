@@ -57,7 +57,6 @@ def main():
         f.write(line + '\n')
 
     
-
         
 if __name__ == '__main__':
     main()
