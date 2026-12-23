@@ -24,7 +24,7 @@ def main():
     config = load_config(Path('configs/train.toml'))
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     out_dir = Path(config['out_dir'])
-    threshold = config['threshold']
+    threshold = config['cutoff']
     
     model = build_model(config).to(device)
     ckpt = torch.load(out_dir / 'best_checkpoint.pt', map_location=device, weights_only=False)
